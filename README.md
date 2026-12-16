@@ -24,6 +24,15 @@ Poplight is a private CS2 match platform inspired by PopFlash. It combines a web
 - **Add warmup welcome message** - can by modified in the config.cfg
 - **Other minor fixes and improvements**
 
+## Version 0.2.9
+- Fixed potential demo recording issues when playing consecutive matches on the same map.
+- Fixed incorrect team scores and sides during halftime.
+- Fixed missing player statistics when disconnecting before the end of a round, including PopLight web statistics.
+- Fixed incorrect team assignment when reconnecting during warmup.
+- Fixed incorrect LIVE status briefly appearing after a match ends.
+- Preserved spaces in team names in chat messages and server hostname.
+- Restored the original server hostname after match completion or reset.
+
 ## Download & Installation
 
 Download the latest compiled build from [Releases](../../releases). Follow the original MatchZy installation requirements and instructions, then replace the relevant plugin files with this build.

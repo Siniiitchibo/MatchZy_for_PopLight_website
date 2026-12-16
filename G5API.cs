@@ -183,7 +183,9 @@ namespace MatchZy
         // Per team, as Get5 reports it: side "ct" / "t", whether that team is ready, and how many of its players are connected.
         private Get5StatusTeam GetGet5StatusTeam(Team team, int mapScore)
         {
-            int side = teamSides[team] == "CT" ? (int)CsTeam.CounterTerrorist : (int)CsTeam.Terrorist;
+            // The side the players are on in the game: during the halftime that is still the old one.
+            var (team1Side, team2Side) = GetGameSides();
+            int side = (team == matchzyTeam1 ? team1Side : team2Side) == "CT" ? (int)CsTeam.CounterTerrorist : (int)CsTeam.Terrorist;
             // Players only, as Get5 counts them (coaches are on the side too).
             int connectedPlayers = playerData.Values.Count(p => p.IsValid && !p.IsBot && p.TeamNum == side && !team.coach.Contains(p));
             return new Get5StatusTeam
@@ -234,7 +236,9 @@ namespace MatchZy
             {
                 state = Get5GameState.WaitingForKnifeDecision;
             }
-            else if (IsPostGamePhase())
+            // At series end the game restarts in place (mp_match_end_restart) before the match is reset: until the reset, it
+            // is still the post game, not a live match.
+            else if (IsPostGamePhase() || seriesEnded)
             {
                 state = Get5GameState.PostGame;
             }

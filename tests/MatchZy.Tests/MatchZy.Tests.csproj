@@ -24,6 +24,7 @@
     <Compile Include="..\..\MatchZySecurity.cs" Link="Plugin\MatchZySecurity.cs" />
     <Compile Include="..\..\MatchConfigJson.cs" Link="Plugin\MatchConfigJson.cs" />
     <Compile Include="..\..\SeriesLogic.cs" Link="Plugin\SeriesLogic.cs" />
+    <Compile Include="..\..\ScoreLogic.cs" Link="Plugin\ScoreLogic.cs" />
     <Compile Include="..\..\BotClaimLogic.cs" Link="Plugin\BotClaimLogic.cs" />
     <Compile Include="..\..\BackupLogic.cs" Link="Plugin\BackupLogic.cs" />
     <Compile Include="..\..\LineupFormat.cs" Link="Plugin\LineupFormat.cs" />

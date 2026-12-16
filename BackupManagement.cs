@@ -345,6 +345,7 @@ namespace MatchZy
                 }
                 if (backupData.TryGetValue("team1_side", out var team1Side))
                 {
+                    sidesSwappedBeforeGame = false;
 
                     if (team1Side == "CT")
                     {
@@ -420,6 +421,7 @@ namespace MatchZy
                 string restoredFileName = fileName;
                 int restoredRound = int.TryParse(roundNumber, out int parsedRound) ? parsedRound : GetRoundNumer();
                 AddTimer(restoreTimer, () => {
+                    mapPlayerStats.Clear(); // Never publish stats from rounds being rolled back.
                     Server.ExecuteCommand($"mp_backup_restore_load_file {restoreFileName}");
                     StartDemoRecording();
                     SendBackupRestoredEvents(restoredFileName, restoredRound);

@@ -419,6 +419,7 @@ namespace MatchZy
 
         private void SetupLiveFlagsAndCfg()
         {
+            mapPlayerStats.Clear();
             SetLiveFlags();
             KillPhaseTimers();
             ExecLiveCFG();
@@ -502,16 +503,32 @@ namespace MatchZy
 
         private void ResetMatch(bool warmupCfgRequired = true)
         {
+            // A manual reset only needs to restore the hostname. Leave PopLight's other settings alone.
+            if (resetCvarsOnSeriesEnd && !seriesEnded)
+            {
+                try
+                {
+                    foreach (var setting in matchConfig.OriginalCvars)
+                        if (setting.Key.Equals("hostname", StringComparison.OrdinalIgnoreCase))
+                            SetConvarValue("hostname", setting.Value);
+                }
+                catch (Exception ex)
+                {
+                    Log($"[ResetMatch] Restoring hostname failed: {ex.Message}");
+                }
+            }
             try
             {
                 CancelReadyStartDelay();
                 CancelPendingDemoRecording();
                 ResetTechPauses();
                 bombStats.Clear();
+                mapPlayerStats.Clear();
                 pendingRestoreTechPauses = null;
                 StopPauseTracking(false);
                 seriesEnded = false;
                 currentMapFinished = false;
+                sidesSwappedBeforeGame = false;
                 // We stop demo recording if a live match was restarted
                 if (matchStarted && isDemoRecording)
                 {
@@ -1120,6 +1137,19 @@ namespace MatchZy
         }
 
         // True from the end of a map until the next map goes live.
+        // Absolute scoreboard snapshots, never deltas. A reconnect replaces the same SteamID.
+        // Keep only managed data. Each outgoing event gets its own lists before async dispatch.
+        private readonly Dictionary<string, (int Team, StatsPlayer Player)> mapPlayerStats = new();
+
+        private void RememberMapStats(List<StatsPlayer> first, List<StatsPlayer> second)
+        {
+            foreach (var player in first) mapPlayerStats[player.SteamId] = (1, player);
+            foreach (var player in second) mapPlayerStats[player.SteamId] = (2, player);
+        }
+
+        private List<StatsPlayer> MapPlayers(int team) =>
+            mapPlayerStats.Values.Where(entry => entry.Team == team).Select(entry => entry.Player).ToList();
+
         private bool currentMapFinished = false;
 
         private void HandleMatchEnd()
@@ -1281,8 +1311,8 @@ namespace MatchZy
                 MatchId = matchId,
                 MapNumber = mapNumber,
                 Winner = GetTeamWinner(winner),
-                StatsTeam1 = new MatchZyStatsTeam(matchzyTeam1.id, matchzyTeam1.teamName, team1SeriesScore, t1score, 0, 0, []),
-                StatsTeam2 = new MatchZyStatsTeam(matchzyTeam2.id, matchzyTeam2.teamName, team2SeriesScore, t2score, 0, 0, [])
+                StatsTeam1 = new MatchZyStatsTeam(matchzyTeam1.id, matchzyTeam1.teamName, team1SeriesScore, t1score, 0, 0, MapPlayers(1)),
+                StatsTeam2 = new MatchZyStatsTeam(matchzyTeam2.id, matchzyTeam2.teamName, team2SeriesScore, t2score, 0, 0, MapPlayers(2))
             };
 
             Task.Run(async () => await SendEventAsync(mapResultEvent, target));
@@ -1291,18 +1321,29 @@ namespace MatchZy
             database.WritePlayerStatsToCsv(statsPath, matchId, mapNumber);
         }
 
+        // Set when teamSides is swapped at the end of the last round of a half, cleared when the next round starts. The game
+        // moves the players and the team scores only then, so in between they are still on each team's old side.
+        private bool sidesSwappedBeforeGame = false;
+
+        // The sides the game has the two teams on right now (teamSides, or the old sides while a swap is pending).
+        private (string team1Side, string team2Side) GetGameSides()
+        {
+            return ScoreLogic.GameSides(teamSides[matchzyTeam1], teamSides[matchzyTeam2], sidesSwappedBeforeGame);
+        }
+
         private (int t1score, int t2score) GetTeamsScore()
         {
             var teamEntities = Utilities.FindAllEntitiesByDesignerName<CCSTeam>("cs_team_manager");
+            var (team1Side, team2Side) = GetGameSides();
             int t1score = 0;
             int t2score = 0;
             foreach (var team in teamEntities)
             {
-                if (team.Teamname == teamSides[matchzyTeam1])
+                if (team.Teamname == team1Side)
                 {
                     t1score = team.Score;
                 }
-                else if (team.Teamname == teamSides[matchzyTeam2])
+                else if (team.Teamname == team2Side)
                 {
                     t2score = team.Score;
                 }
@@ -1319,13 +1360,16 @@ namespace MatchZy
 
         public void HandlePostRoundStartEvent(EventRoundStart _)
         {
+            sidesSwappedBeforeGame = false;
             if (isDryRun) RandomizeSpawns();
             if (!matchStarted) return;
             playerHasTakenDamage = false;
             HandleCoaches();
+            // Before the backup: in a match started without a match config, the first call saves the hostname from before
+            // the match into the match config, so the first round's backup has it too.
+            UpdateHostname();
             CreateMatchZyRoundDataBackup();
             InitPlayerDamageInfo();
-            UpdateHostname();
         }
 
         private void HandlePostRoundEndEvent(EventRoundEnd @event)
@@ -1342,6 +1386,7 @@ namespace MatchZy
                     ShowDamageInfo();
 
                     (Dictionary<ulong, Dictionary<string, object>> playerStatsDictionary, List<StatsPlayer> playerStatsListTeam1, List<StatsPlayer> playerStatsListTeam2) = GetPlayerStatsDict();
+                    RememberMapStats(playerStatsListTeam1, playerStatsListTeam2);
 
                     int currentMapNumber = matchConfig.CurrentMapNumber;
                     long matchId = liveMatchId;
@@ -1359,8 +1404,8 @@ namespace MatchZy
                         Reason = @event.Reason,
                         RoundTime = GetRoundTime(),
                         Winner = winner,
-                        StatsTeam1 = new MatchZyStatsTeam(matchzyTeam1.id, matchzyTeam1.teamName, 0, t1score, 0, 0, playerStatsListTeam1),
-                        StatsTeam2 = new MatchZyStatsTeam(matchzyTeam2.id, matchzyTeam2.teamName, 0, t2score, 0, 0, playerStatsListTeam2),
+                        StatsTeam1 = new MatchZyStatsTeam(matchzyTeam1.id, matchzyTeam1.teamName, 0, t1score, 0, 0, MapPlayers(1)),
+                        StatsTeam2 = new MatchZyStatsTeam(matchzyTeam2.id, matchzyTeam2.teamName, 0, t2score, 0, 0, MapPlayers(2)),
                     };
 
                     Task.Run(async () => await SendEventAsync(roundEndEvent));
@@ -1393,6 +1438,7 @@ namespace MatchZy
                     if (swapRequired && !isRoundRestoring)
                     {
                         SwapSidesInTeamData(false);
+                        sidesSwappedBeforeGame = true;
                     }
 
                     isRoundRestoring = false;
@@ -1930,8 +1976,8 @@ namespace MatchZy
                 .Replace("{MATCH_ID}", $"{liveMatchId}")
                 .Replace("{MAP}", Server.MapName)
                 .Replace("{MAPNUMBER}", matchConfig.CurrentMapNumber.ToString())
-                .Replace("{TEAM1}", matchzyTeam1.teamName.Replace(" ", "_"))
-                .Replace("{TEAM2}", matchzyTeam2.teamName.Replace(" ", "_"))
+                .Replace("{TEAM1}", matchzyTeam1.teamName)
+                .Replace("{TEAM2}", matchzyTeam2.teamName)
                 .Replace("{TEAM1_SCORE}", team1Score.ToString())
                 .Replace("{TEAM2_SCORE}", team2Score.ToString());
             return formattedValue;
@@ -1939,11 +1985,24 @@ namespace MatchZy
 
         public void UpdateHostname()
         {
-            string hostname = hostnameFormat.Value.Trim();
-            if (hostname == "" || hostname == "\"\"") return;
-            string formattedHostname = FormatCvarValue(hostname);
-            Log($"UPDATING HOSTNAME TO: {formattedHostname}");
-            Server.ExecuteCommand($"hostname {formattedHostname}");
+            // Caught here: at round start this runs before the round backup, which an error must not skip.
+            try
+            {
+                // The series is over (and its settings may already be restored): the hostname is not changed until the match is reset.
+                if (seriesEnded) return;
+                string hostname = hostnameFormat.Value.Trim();
+                if (hostname == "" || hostname == "\"\"") return;
+                string formattedHostname = FormatCvarValue(hostname);
+                // As in Get5, the hostname from before the match is restored at series end (with the match config's cvars).
+                // Saved in the match config, so a round backup keeps it.
+                SaveOriginalSettingValue("hostname");
+                Log($"UPDATING HOSTNAME TO: {formattedHostname}");
+                SetConvarValue("hostname", formattedHostname);
+            }
+            catch (Exception e)
+            {
+                Log($"[UpdateHostname FATAL] An error occurred: {e.Message}");
+            }
         }
 
         public static CCSGameRules GetGameRules()
@@ -1991,7 +2050,7 @@ namespace MatchZy
             return (gameRules.CTTimeOutActive || gameRules.TerroristTimeOutActive) && gameRules.FreezePeriod;
         }
 
-        public (Dictionary<ulong, Dictionary<string, object>>, List<StatsPlayer>, List<StatsPlayer>) GetPlayerStatsDict()
+        public (Dictionary<ulong, Dictionary<string, object>>, List<StatsPlayer>, List<StatsPlayer>) GetPlayerStatsDict(ulong? onlySteamId = null)
         {
             Dictionary<ulong, Dictionary<string, object>> playerStatsDictionary = [];
             List<StatsPlayer> playerStatsListTeam1 = [];
@@ -2005,6 +2064,7 @@ namespace MatchZy
                     CCSPlayerController player = playerData[key];
                     if (!player.IsValid || player.ActionTrackingServices == null) continue;
 
+                    if (onlySteamId.HasValue && player.SteamID != onlySteamId.Value) continue;
                     var playerStats = player.ActionTrackingServices.MatchStats;
                     ulong steamid64 = player.SteamID;
 
@@ -2045,14 +2105,17 @@ namespace MatchZy
                         { "EnemiesFlashed", playerStats.EnemiesFlashed }
                     };
 
+                    var (firstSide, _) = GetGameSides();
+                    int ctTeamNum = firstSide == "CT" ? 1 : 2;
+                    int tTeamNum = 3 - ctTeamNum;
                     string teamName = "Spectator";
                     if (player.TeamNum == 3)
                     {
-                        teamName = reverseTeamSides["CT"].teamName;
+                        teamName = ctTeamNum == 1 ? matchzyTeam1.teamName : matchzyTeam2.teamName;
                     }
                     else if (player.TeamNum == 2)
                     {
-                        teamName = reverseTeamSides["TERRORIST"].teamName;
+                        teamName = tTeamNum == 1 ? matchzyTeam1.teamName : matchzyTeam2.teamName;
                     }
 
                     stats["TeamName"] = teamName;
@@ -2105,8 +2168,6 @@ namespace MatchZy
                         Stats = playerStatsInstance
                     };
 
-                    int ctTeamNum = reverseTeamSides["CT"] == matchzyTeam1 ? 1 : 2;
-                    int tTeamNum = reverseTeamSides["TERRORIST"] == matchzyTeam1 ? 1 : 2;
 
                     if (player.TeamNum == 3)
                     {
